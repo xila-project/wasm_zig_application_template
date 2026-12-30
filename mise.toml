@@ -1,0 +1,81 @@
+[vars]
+app_name = "xila-wasm-zig-app"
+# `mise run sdk:update` writes these two values.
+applications_revision = "a3eeb4174e66e011634a165b6dca878291d5f9c8"
+graphics_header_sha256 = "56e98e31e88dd77a32c599239f15621b482061a7614bc5f01415d49919f0e2ab"
+graphics_header_path = "executables/wasm/include/xila/graphics.h"
+zig_version = "0.17.1"
+uv_version = "0.12.19"
+wasmtime_version = "51.0.0"
+taplo_version = "0.10.0"
+actionlint_version = "1.7.7"
+shellcheck_version = "0.11.0"
+
+[tools]
+# Zig contains the C library of WASI.
+zig = "{{ vars.zig_version }}"
+
+[tasks."sdk:download"]
+description = "Download the pinned C header of the Xila graphics interface"
+run = """
+set -eu
+header=target/sdk/include/xila/graphics.h
+if ! echo "{{ vars.graphics_header_sha256 }}  $header" | sha256sum --check --status 2>/dev/null; then
+  mkdir -p "$(dirname "$header")"
+  curl -fsSL -o "$header.download" \\
+    "https://raw.githubusercontent.com/xila-project/applications/{{ vars.applications_revision }}/{{ vars.graphics_header_path }}"
+  echo "{{ vars.graphics_header_sha256 }}  $header.download" | sha256sum --check
+  mv "$header.download" "$header"
+fi
+"""
+
+[tasks."sdk:update"]
+description = "Pin the header of a revision of Xila Applications (default: the head of main)"
+usage = 'arg "[revision]" help="Full commit SHA"'
+run = """
+set -eu
+revision="${usage_revision:-$(git ls-remote https://github.com/xila-project/applications.git refs/heads/main | cut -f1)}"
+if ! echo "$revision" | grep -qxE '[0-9a-f]{40}'; then
+  echo "Give a full commit SHA, not '$revision'." >&2
+  exit 1
+fi
+mkdir -p target
+curl -fsSL -o target/graphics.h \\
+  "https://raw.githubusercontent.com/xila-project/applications/$revision/{{ vars.graphics_header_path }}"
+checksum=$(sha256sum target/graphics.h | cut -d' ' -f1)
+sed -i -e "s/^applications_revision = .*/applications_revision = \\"$revision\\"/" \\
+  -e "s/^graphics_header_sha256 = .*/graphics_header_sha256 = \\"$checksum\\"/" mise.toml
+"""
+
+[tasks.build]
+description = "Build the Wasm application"
+depends = ["sdk:download"]
+run = "make"
+
+[tasks.check]
+description = "Run the built module with a test host and click its button"
+tools.uv = "{{ vars.uv_version }}"
+run = "uv run --no-project --with wasmtime=={{ vars.wasmtime_version }} python scripts/check.py target/{{ vars.app_name }}.wasm"
+
+[tasks."ci:format-rust"]
+description = "Satisfy the shared quality workflow for this repository without Rust"
+run = "true"
+
+[tasks."ci:format-zig"]
+description = "Check formatting of the Zig sources"
+run = "zig fmt --check src"
+
+[tasks."format:zig"]
+description = "Format the Zig sources"
+run = "zig fmt src"
+
+[tasks."ci:format-toml"]
+description = "Check TOML formatting"
+tools.taplo = "{{ vars.taplo_version }}"
+run = "taplo format --check mise.toml"
+
+[tasks."ci:lint-workflows"]
+description = "Lint GitHub Actions workflows"
+tools."aqua:rhysd/actionlint" = "{{ vars.actionlint_version }}"
+tools."aqua:koalaman/shellcheck" = "{{ vars.shellcheck_version }}"
+run = "actionlint"

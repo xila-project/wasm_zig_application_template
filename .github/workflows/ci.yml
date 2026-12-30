@@ -1,0 +1,59 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    uses: xila-project/workspace/.github/workflows/quality.yml@98e5b3f18e7750a4cbf56db8762671cc4a6f57b0
+    with:
+      extra-task: ci:format-zig
+
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      MISE_ENV: ci
+    steps:
+      - name: "Setup | Checkout sources"
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: "Setup | Activate mise"
+        uses: jdx/mise-action@v5.2.2
+        with:
+          version: "2026.12.0"
+      - name: "Build | Wasm application"
+        run: mise run build
+      - name: "Test | Wasm application"
+        run: mise run check
+      - name: "Publish | Wasm application"
+        uses: actions/upload-artifact@v7
+        with:
+          name: webassembly-application
+          path: target/*.wasm
+          if-no-files-found: error
+
+  required:
+    name: required
+    if: always()
+    needs: [quality, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: "Gate | Verify required validations"
+        env:
+          QUALITY_RESULT: ${{ needs.quality.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+        run: |
+          set -euo pipefail
+          for result in "$QUALITY_RESULT" "$BUILD_RESULT"; do
+            if [[ "$result" != success ]]; then
+              echo "::error::A required validation job finished with result: $result"
+              exit 1
+            fi
+          done
